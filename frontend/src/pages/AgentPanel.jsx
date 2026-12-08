@@ -1,6 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { ArrowRight, Building2, LoaderCircle, Warehouse } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
-import ParcelCard from '../components/ParcelCard'
+import { statuses } from '../utils/shipments'
+import { ShipmentList } from '../components/ShipmentList'
+import ShipmentMetrics from '../components/ShipmentMetrics'
+import { useToast } from '../components/ToastContext'
+import { EmptyState, ErrorMessage, Loading, PageHeading } from '../components/ui'
+import { useHubs, useShipments } from '../hooks/useShipments'
 import { api } from '../services/api'
 
 const nextStatus = {
@@ -11,77 +17,62 @@ const nextStatus = {
 
 export default function AgentPanel() {
   const { authenticated } = useAuth()
-  const [data, setData] = useState(null)
-  const [error, setError] = useState('')
-  const [success, setSuccess] = useState('')
-  const [pending, setPending] = useState(false)
+  const notify = useToast()
+  const shipments = useShipments()
+  const hubs = useHubs()
+  const [pending, setPending] = useState('')
 
-  useEffect(() => {
-    const controller = new AbortController()
-    Promise.all([authenticated(api.listParcels, controller.signal), api.listHubs(controller.signal)])
-      .then(([parcels, hubs]) => {
-        if (!controller.signal.aborted) setData({ parcels, hubs })
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted) setError(error.message)
-      })
-    return () => controller.abort()
-  }, [authenticated])
-
-  async function update(collection, operation, ...args) {
-    setPending(true)
-    setError('')
-    setSuccess('')
+  async function update(collection, operation, message, id, ...args) {
+    setPending(id)
     try {
-      const updated = await authenticated(operation, ...args)
-      setData((current) => ({
-        ...current,
-        [collection]: current[collection].map((item) => item._id === updated._id ? updated : item),
-      }))
-      setSuccess(collection === 'parcels' ? 'Parcel status updated.' : 'Hub availability updated.')
+      const updated = await authenticated(operation, id, ...args)
+      collection.setItems((current) => current.map((item) => item._id === updated._id ? { ...item, ...updated } : item))
+      notify(message)
     } catch (error) {
-      setError(error.message)
+      notify(error.message, 'error')
     } finally {
-      setPending(false)
+      setPending('')
     }
+  }
+
+  function renderAction(parcel) {
+    const status = nextStatus[parcel.status]
+    if (!status) return <span className="muted">—</span>
+    return (
+      <button className="button button-secondary progress-button" disabled={Boolean(pending)}
+        onClick={() => update(shipments, api.updateStatus, 'Shipment status updated.', parcel._id, status)}>
+        {pending === parcel._id ? <LoaderCircle size={15} className="spin" /> : <ArrowRight size={15} />}
+        {status === 'delivered' ? 'Mark delivered' : `Move to ${statuses[status].label.toLowerCase()}`}
+      </button>
+    )
   }
 
   return (
     <>
-      <h1>Agent Panel</h1>
-      {error && <p role="alert">{error}</p>}
-      {success && <p role="status">{success}</p>}
-      {!data && !error && <p role="status">Loading parcels and hubs…</p>}
-      {data && <>
-        <h2>Parcels</h2>
-        {!data.parcels.length && <p>No parcels to manage.</p>}
-        <div className="parcel-list">
-          {data.parcels.map((parcel) => {
-            const next = nextStatus[parcel.status]
-            return (
-              <div key={parcel._id}>
-                <ParcelCard {...parcel} />
-                {next && <button disabled={pending}
-                  onClick={() => update('parcels', api.updateStatus, parcel._id, next)}>
-                  Move to {next.replaceAll('-', ' ')}
-                </button>}
+      <PageHeading title="Operations dashboard" description="Manage shipment progress and keep your hub network up to date." />
+      <ShipmentMetrics items={shipments.items} error={shipments.error} />
+      <section id="shipments" className="agent-section">
+        <div className="section-heading"><h2>Shipments</h2><p>Find a parcel and move it to the next stage.</p></div>
+        <ShipmentList items={shipments.items} error={shipments.error} renderAction={renderAction} />
+      </section>
+      <section id="hubs" className="agent-section">
+        <div className="section-heading"><h2>Hub management</h2><p>Control which hubs are available for new bookings.</p></div>
+        {hubs.error ? <ErrorMessage>{hubs.error}</ErrorMessage>
+          : !hubs.items ? <div className="panel"><Loading label="Loading hubs…" /></div>
+          : hubs.items.length ? <div className="hub-grid">{hubs.items.map((hub) => (
+            <article className="panel hub-card" key={hub._id}>
+              <div className="hub-top"><span className="section-icon"><Warehouse size={21} /></span>
+                <span className="hub-state" data-open={hub.isOperational}>{hub.isOperational ? 'Operational' : 'Closed'}</span>
               </div>
-            )
-          })}
-        </div>
-        <section className="agent-hubs">
-          <h2>Hubs</h2>
-          {!data.hubs.length && <p>No hubs available.</p>}
-          {data.hubs.map((hub) => (
-            <p key={hub._id}>
-              {hub.name} · {hub.isOperational ? 'Operational' : 'Closed'}{' '}
-              <button disabled={pending} onClick={() => update('hubs', api.toggleHub, hub._id)}>
-                {hub.isOperational ? 'Close' : 'Open'} {hub.name}
+              <h3>{hub.name}</h3><p>{hub.city} · {hub.pincode}</p>
+              <button className="button button-secondary" disabled={Boolean(pending)}
+                onClick={() => update(hubs, api.toggleHub, 'Hub availability updated.', hub._id)}
+                aria-label={`${hub.isOperational ? 'Close' : 'Open'} ${hub.name}`}>
+                {pending === hub._id && <LoaderCircle size={15} className="spin" />}{hub.isOperational ? 'Close hub' : 'Open hub'}
               </button>
-            </p>
-          ))}
-        </section>
-      </>}
+            </article>
+          ))}</div> : <div className="panel"><EmptyState icon={Building2} title="No hubs available" text="Hubs will appear here when they are added to the network." /></div>}
+      </section>
     </>
   )
 }
